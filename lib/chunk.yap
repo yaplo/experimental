@@ -6,7 +6,7 @@ use "lib/syscall.yap"
 // K&R user-heap implementation.
 // hopefully more readable than the original. :3
 
-seq Chunk::FB // free block
+seq Chunk::FB
 {
         // number of units, measured by header.
         // this is done to prevent the header
@@ -21,7 +21,6 @@ seq Chunk::FB // free block
     // 8 elems * 8 per => 64 total bytes.
     A1, A2, A3, A4,
 }
-
 
 fn Chunk::GetFreePtr()
 {
@@ -64,6 +63,12 @@ fn Chunk::New(words)
 {
     put need = ((words + Chunk::FB - 1) / Chunk::FB) + 1;
     Chunk::Local::Init(); // make sure heap is initialized.
+
+    // pointer-write to the end of a chunk
+    // can overrun by up to 7 bytes (because of how yascl works).
+    // to ensure a margin of safety, each chunk is padded (hehe)
+    // with an extra unit of memory.
+    put need = need + 1;
 
     put prev = Chunk::GetFreePtr().0;
     put curr = prev.Chunk::FB::NEXT;
@@ -140,28 +145,41 @@ fn Chunk::Void(ptr)
     put neigh = Chunk::GetFreePtr().0;
 
     lab find_neighbor_loop;
+        put next = neigh.Chunk::FB::NEXT;
+
+        put neigh_before_head = neigh < head;
+        put  head_before_next = head  < next;
+
         // block has been found on bounds enter.
-        jump found ~ (neigh < head) & (head < (neigh.Chunk::FB::NEXT));
+        jump found ~ neigh_before_head & head_before_next;
 
         // special check for physical free list memory wrap around.
-        put last = Bool::Not(neigh < (neigh.Chunk::FB::NEXT));
-        put semibound = (neigh < head) | (head < (neigh.Chunk::FB::NEXT));
+        put last = Bool::Not(neigh < next);
+        put semibound = neigh_before_head | head_before_next;
         jump found ~ last & semibound;
 
-        put neigh = neigh.Chunk::FB::NEXT;
+        put neigh = next;
         jump find_neighbor_loop;
     lab found;
 
 
-    put next = neigh.Chunk::FB::NEXT;
-    jump no_forward_coalesce ~ Chunk::Local::After(head) != (neigh.Chunk::FB::NEXT);
-        put head.Chunk::FB::UNITS = (head.Chunk::FB::UNITS) + (next.Chunk::FB::UNITS);
+
+    put next_units  = next .Chunk::FB::UNITS;
+    put head_units  = head .Chunk::FB::UNITS;
+
+    jump no_forward_coalesce ~ Chunk::Local::After(head) != next;
+        put head.Chunk::FB::UNITS = head_units + next_units;
         put next = next.Chunk::FB::NEXT;
     lab no_forward_coalesce;
     put head.Chunk::FB::NEXT = next;
 
+
+
+    put head_units  = head .Chunk::FB::UNITS;
+    put neigh_units = neigh.Chunk::FB::UNITS;
+
     jump no_backward_coalesce ~ Chunk::Local::After(neigh) != head;
-        put neigh.Chunk::FB::UNITS = (neigh.Chunk::FB::UNITS) + (head.Chunk::FB::UNITS);
+        put neigh.Chunk::FB::UNITS = neigh_units + head_units;
         put head = head.Chunk::FB::NEXT;
     lab no_backward_coalesce;
     put neigh.Chunk::FB::NEXT = head;

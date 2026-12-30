@@ -1,8 +1,10 @@
-
-
 use "lib/chunk.yap"
 use "lib/bool.yap"
 
+seq Dyn::Config
+{
+    DEFAULT_CAPACITY = 0x10,
+}
 
 seq Dyn
 {
@@ -22,59 +24,33 @@ fn Dyn::Ptr(list)
 }
 
 
-fn Dyn::CreatePopulate(size, capacity, container)
+fn Dyn::Create()
 {
     put list = Chunk::New(Dyn);
-    put list.Dyn::SIZE      = size;
-    put list.Dyn::CAPACITY  = capacity;
-    put list.Dyn::CONTAINER = container;
+    put list.Dyn::SIZE      = 0;
+    put list.Dyn::CAPACITY  = Dyn::Config::DEFAULT_CAPACITY;
+    put list.Dyn::CONTAINER = Chunk::New(Dyn::Config::DEFAULT_CAPACITY);
     return list;
 }
 
-fn Dyn::CreateUseChunk(container)
+fn Dyn::Copy(src)
 {
-    put size = Chunk::Size(container);
-    return Dyn::CreatePopulate(
-        size, size, // cap = size
-        container,
-    );
+    put ptr = Dyn::Ptr(src);
+
+    put dst = Dyn::Create();
+    put dst.Dyn::SIZE      = Dyn::Size(src);
+    put dst.Dyn::CAPACITY  = Chunk::Size(ptr);
+    put dst.Dyn::CONTAINER = Chunk::Copy(ptr);
+
+    return dst;
 }
 
-
-fn Dyn::CreatePreAlloc(words)
-{
-    return Dyn::CreatePopulate(
-        0,
-        words,
-        Chunk::New(words),
-    );
-}
-
-
-fn Dyn::Create()
-{
-    return Dyn::CreatePreAlloc(1);
-}
-
-
-fn Dyn::CreateCopyChunk(chunk)
-{
-    put other = Chunk::Copy(chunk);
-    return Dyn::CreateUseChunk(other);
-}
-
-
-fn Dyn::Copy(list)
-{
-    return Dyn::CreateCopyChunk(list.Dyn::CONTAINER);
-}
 
 fn Dyn::Void(list)
 {
     Chunk::Void(list.Dyn::CONTAINER);
     Chunk::Void(list);
 }
-
 
 
 fn Dyn::Recap(list, cap)
@@ -101,34 +77,34 @@ lab invalid;
 }
 
 
-fn Dyn::Local::EnsureSize(list, size)
+fn Dyn::Inc(list)
 {
-    jump fine ~ (list.Dyn::CAPACITY) > (size - 1);
-        // can never error for obvious reasons 
-        Dyn::Recap(
-             list,
-            (list.Dyn::CAPACITY) * 2,
-        ); 
+    put capa = list.Dyn::CAPACITY;
+    put size = Dyn::Size(list);
+    put bigg = capa << 1;
+
+    jump fine ~ capa > size;
+        Dyn::Recap(list, bigg); 
     lab fine; 
+
+    put list.Dyn::SIZE = size + 1;
+    return size;
 }
 
 fn Dyn::Insert(list, index, elem)
     // returns success.
     // only failure is bounds violation. 
 {
-    put new_size = (list.Dyn::SIZE) + 1;
-    Dyn::Local::EnsureSize(list,new_size);
-
     jump out_of_bounds ~ index > (list.Dyn::SIZE);
-    put pos = (list.Dyn::CONTAINER) : index;
+    Dyn::Inc(list);
+    put pos = Dyn::Ptr(list) : index;
 
     Mem::CpyB(
         pos : 1, pos,
-        (list.Dyn::SIZE) - index,
+        Dyn::Size(list) - index,
     );
 
     put (list.Dyn::CONTAINER).index = elem;
-    put list.Dyn::SIZE = new_size;
 
     return Bool::TRUE;
 lab out_of_bounds;
@@ -141,9 +117,9 @@ fn Dyn::Erase(list, index)
     // returns success.
     // only failure is bounds violation. 
 {
-    jump out_of_bounds ~ (list.Dyn::SIZE) == 0;
+    jump out_of_bounds ~ Dyn::Size(list) == 0;
     put new_size = (list.Dyn::SIZE) - 1;
-    put pos = (list.Dyn::CONTAINER) : index;
+    put pos = Dyn::Ptr(list) : index;
 
     Mem::CpyF(
         pos, pos : 1,
@@ -161,11 +137,8 @@ lab out_of_bounds;
 fn Dyn::Push(list, elem)
     // push to end of list.
 {
-    return Dyn::Insert(
-        list,
-        list.Dyn::SIZE,
-        elem,
-    );
+    put idx = Dyn::Inc(list);
+    put Dyn::Ptr(list).idx = elem;
 }
 
 fn Dyn::Pop(list)
@@ -176,6 +149,7 @@ fn Dyn::Pop(list)
     put new_size = (list.Dyn::SIZE) - 1;
     put elem = Dyn::Ptr(list).new_size;
     put list.Dyn::SIZE = new_size;
+
     return elem;
 
 lab empty;
@@ -188,22 +162,16 @@ fn Dyn::Merge(list, other)
 {
     put list_size  = Dyn::Size(list);
     put other_size = Dyn::Size(other);
-    jump skip ~ other_size == 0; // nothing to merge.
 
     put new_size = list_size + other_size;
-    Dyn::Local::EnsureSize(list, new_size);
+    Dyn::Recap(list, new_size);
 
-    put other_container = Dyn::Ptr(other);
+    Mem::Cpy(
+        Dyn::Ptr(list ) : Dyn::Size(list ),
+        Dyn::Ptr(other),  Dyn::Size(other),
+    );
 
-    put i = 0;
-    lab loop;
-        put elem = other_container.i;
-        Dyn::Push(list, elem);
-        put i = i + 1;
-    jump loop ~ i < other_size;
-
-lab skip;
+    put list.Dyn::SIZE = new_size;
 }
-
 
 

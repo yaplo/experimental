@@ -1,31 +1,20 @@
 
 use "lib/io.yap"
-use "lib/syscall.yap"
 
-fn Error::Error(msg)
+fn weak Error::PrintError(pattern, args)
 {
-    IO::Error(msg);
-    syscall(
-        SYSCALL::EXIT,
-        1,
-    );
-}
-
-
-fn Error::PrintError(pattern, args)
-{
-    static 16384 ~ buffer1;
-    static 16384 ~ buffer2;
+    auto 16384 ~ buffer1;
+    auto 16384 ~ buffer2;
     Str::Format(buffer1, pattern, args);
     Str::Format(buffer2, "Error: %s\n", [buffer1]);
 
-    Error::Error(buffer2);
+    IO::Exit(buffer2);
 }
 
-fn Error::LexError(info, pattern, args)
+fn weak Error::LexError(info, pattern, args)
 {
-    static 16384 ~ buffer1;
-    static 16384 ~ buffer2;
+    auto 16384 ~ buffer1;
+    auto 16384 ~ buffer2;
     Str::Format(buffer1, pattern, args);
     Str::Format(buffer2, "Error in `%s` at line %d: %s\n", [
         info.Lex::Info::PATH,
@@ -33,7 +22,7 @@ fn Error::LexError(info, pattern, args)
         buffer1,
     ]);
 
-    Error::Error(buffer2);
+    IO::Exit(buffer2);
 }
 
 

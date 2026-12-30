@@ -14,7 +14,7 @@ seq Ast::Lab
 fn Ast::Lab::Parse(stream)
 {
     put node = Chunk::New(Ast::Lab);
-    Lex::Expect(stream, "lab");
+    Lex::Expect(stream, Config::LAB());
     put node.Ast::Lab::INFO = Lex::Info(stream);
     put node.Ast::Lab::NAME = Str::Copy(Lex::PopCheck(stream, Lex::Kind::IDEN));
     Lex::Expect(stream, ";");
@@ -36,19 +36,20 @@ fn Ast::Lab::Compile(node, ctx)
     );
 
 
-	jump done;
+    jump done;
 lab already_defined_error;
-	Error::LexError(
-		node.Ast::Lab::INFO,
-		"Label `%s` already defined in function `%s`",
-		[name, local.Ctx::Local::FN_NAME],
-	);
+    Error::LexError(
+        node.Ast::Lab::INFO,
+        "Label `%s` already defined in function `%s`",
+        [name, local.Ctx::Local::FN_NAME],
+    );
 
 lab done;
 }
 
 fn Ast::Lab::Void(node)
 {
-    Chunk::Void(node.Ast::Lab::NAME);
-    Chunk::Void(node);
+      Lex::VoidInfo(node.Ast::Lab::INFO);
+    Chunk::Void    (node.Ast::Lab::NAME);
+    Chunk::Void    (node);
 }

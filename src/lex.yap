@@ -3,6 +3,7 @@
 use "lib/fs.yap"
 use "lib/dyn.yap"
 use "lib/bool.yap"
+use "lib/arena.yap"
 
 use "src/error.yap"
 
@@ -21,14 +22,14 @@ seq Lex::Kind
 
 fn Lex::DecodeKind(kind)
 {
-	jump skip_NONE 	        	~ kind != Lex::Kind::NONE;              return "none"; 				lab skip_NONE;
-	jump skip_IDEN	        	~ kind != Lex::Kind::IDEN;              return "identifier"; 		lab skip_IDEN;
-	jump skip_PAREN             ~ kind != Lex::Kind::PAREN;             return "parenthesis"; 		lab skip_PAREN;
-	jump skip_END_OF_STATEMENT	~ kind != Lex::Kind::END_OF_STATEMENT;  return "semicolon"; 		lab skip_END_OF_STATEMENT;
-	jump skip_DOUBLE_QUOTE	    ~ kind != Lex::Kind::DOUBLE_QUOTE;      return "string"; 			lab skip_DOUBLE_QUOTE;
-	jump skip_SINGLE_QUOTE	    ~ kind != Lex::Kind::SINGLE_QUOTE;      return "character literal"; lab skip_SINGLE_QUOTE;
-	jump skip_FORMAT	        ~ kind != Lex::Kind::FORMAT;            return "formatting"; 		lab skip_FORMAT;
-	jump skip_SYMBOL	        ~ kind != Lex::Kind::SYMBOL;            return "symbol"; 			lab skip_SYMBOL;
+    jump skip_NONE 	        	~ kind != Lex::Kind::NONE;              return "none"; 				lab skip_NONE;
+    jump skip_IDEN	        	~ kind != Lex::Kind::IDEN;              return "identifier"; 		lab skip_IDEN;
+    jump skip_PAREN             ~ kind != Lex::Kind::PAREN;             return "parenthesis"; 		lab skip_PAREN;
+    jump skip_END_OF_STATEMENT	~ kind != Lex::Kind::END_OF_STATEMENT;  return "semicolon"; 		lab skip_END_OF_STATEMENT;
+    jump skip_DOUBLE_QUOTE	    ~ kind != Lex::Kind::DOUBLE_QUOTE;      return "string"; 			lab skip_DOUBLE_QUOTE;
+    jump skip_SINGLE_QUOTE	    ~ kind != Lex::Kind::SINGLE_QUOTE;      return "character literal"; lab skip_SINGLE_QUOTE;
+    jump skip_FORMAT	        ~ kind != Lex::Kind::FORMAT;            return "formatting"; 		lab skip_FORMAT;
+    jump skip_SYMBOL	        ~ kind != Lex::Kind::SYMBOL;            return "symbol"; 			lab skip_SYMBOL;
 }
 
 
@@ -50,8 +51,8 @@ fn Lex::Get(char)
     jump paren ~ char == ']';
 
     jump end_of_statement ~ char == ';';
-    jump double_quote     ~ char == 34; // double quote
-    jump single_quote     ~ char == 39; // single quote
+    jump double_quote     ~ char == '"';
+    jump single_quote     ~ char == '\'';
 
     jump format ~ char == ' ' ;
     jump format ~ char == '\n';
@@ -88,6 +89,7 @@ seq Lex::Token
 
 seq Lex::Streamer
 {
+    ARENA,  // Arena
     TOKENS, // Dyn<Lex::Token>
     LIMIT,  // Int
     INDEX,  // Int
@@ -139,17 +141,17 @@ fn Lex::Info(stream)
 
 fn Lex::Test(stream, content, kind)
 {
-	put token = Lex::PeekTok(stream);
-	jump fail ~ (token.Lex::Token::KIND) != kind;
-	jump fail ~ Str::Diff(token.Lex::Token::CONTENT, content);
+    put token = Lex::PeekTok(stream);
+    jump fail ~ (token.Lex::Token::KIND) != kind;
+    jump fail ~ Str::Diff(token.Lex::Token::CONTENT, content);
 
-	return Bool::TRUE;
+    return Bool::TRUE;
 lab fail;
-	return Bool::FALSE;
+    return Bool::FALSE;
 }
 fn Lex::TestNeg(stream, content, kind)
 {
-	return Bool::Not(Lex::Test(stream, content, kind));
+    return Bool::Not(Lex::Test(stream, content, kind));
 }
 
 fn Lex::PopCheck(stream, kind)
@@ -177,45 +179,55 @@ fn Lex::Expect(stream, content)
 }
 
 
+seq Lex::Config
+{
+    TOK_BUFFER_SIZE = 4096,
+}
+
 
 fn Lex::Tokenize(path)
 {
-    put src = FS::Read(path);
+    put src    = FS::Read(path);
     put tokens = Dyn::Create();
-
+    put arena  = Arena::Create(Lex::Config::TOK_BUFFER_SIZE);
 
     put state_comment = Bool::FALSE;
     put state_string  = Bool::FALSE;
     put state_char    = Bool::FALSE;
     put lineno = 1;
     put last = Lex::Kind::NONE;
+    put last_lineno_unlocked = 1;
 
-    static 4096 ~ buffer;
+    // current and previous character escapement states
+    put curr_state_escape  = Bool::FALSE;
+    put last_state_escape  = Bool::FALSE;
+
+    static Lex::Config::TOK_BUFFER_SIZE ~ buffer;
     put iter = buffer;
     
     put i = 0;
-    put __last_char = '\0';
     lab loop;
         put char = src.i;
         put i = i + 1;
         put kind = Lex::Get(char);
 
-
-        put state_comment = state_comment | ((Str::Diff(buffer, "//") == 0) & Bool::Not(state_string));
-        put state_string  = state_string  ^ (last == Lex::Kind::DOUBLE_QUOTE);
-        put state_char    = state_char    ^ (last == Lex::Kind::SINGLE_QUOTE);
+        jump skip_compound_state_transit ~ last_state_escape;
+            put state_comment = state_comment | ((Str::Diff(buffer, "//") == 0)    & Bool::Not(state_string));
+            put state_string  = state_string  ^ ((last == Lex::Kind::DOUBLE_QUOTE) & Bool::Not(state_char  ));
+            put state_char    = state_char    ^ ((last == Lex::Kind::SINGLE_QUOTE) & Bool::Not(state_string));
+        lab skip_compound_state_transit;
 
         // state transition. or must trigger on symbol.
         put transition = (kind != last) | (last == Lex::Kind::PAREN);
-
-        // hacks to parse floating point prefixes
-        put transition = transition | ((__last_char == 'F') & Str::IsDigit(char));
-        put transition = transition | ((__last_char == '#') & (char == '-')     );
 
         // can emit?
         put unlocked = Bool::Not(state_comment)
                      & Bool::Not(state_string)
                      & Bool::Not(state_char);
+
+        jump locked ~ Bool::Not(unlocked);
+            put last_lineno_unlocked = lineno;
+        lab locked;
 
         // can emit!
         put emit = transition & unlocked;
@@ -224,13 +236,12 @@ fn Lex::Tokenize(path)
         jump skip_emit ~ Bool::Not(emit);
             jump skip_push ~ last == Lex::Kind::NONE;
             jump skip_push ~ last == Lex::Kind::FORMAT;
-
-                put info = Chunk::New(Lex::Info);
+                put info = Arena::New(arena, Lex::Info);
                 put info.Lex::Info::LINENO = lineno;
                 put info.Lex::Info::PATH   = path;
 
-                put token = Chunk::New(Lex::Token);
-                put token.Lex::Token::CONTENT = Str::Copy(buffer);
+                put token = Arena::New(arena, Lex::Token);
+                put token.Lex::Token::CONTENT = Str::ArCopy(arena, buffer);
                 put token.Lex::Token::KIND    = last;
                 put token.Lex::Token::INFO    = info;
 
@@ -253,42 +264,55 @@ fn Lex::Tokenize(path)
         lab skip_newline;
 
         // do not buffer/emit quotes. (annoying to filter out later)
-        jump skip_write ~ kind == Lex::Kind::SINGLE_QUOTE;
-        jump skip_write ~ kind == Lex::Kind::DOUBLE_QUOTE;
+        jump force_write ~ curr_state_escape;
+        jump skip_write ~ (kind == Lex::Kind::SINGLE_QUOTE) & Bool::Not(state_string);
+        jump skip_write ~ (kind == Lex::Kind::DOUBLE_QUOTE) & Bool::Not(state_char);
+            lab force_write;
             put iter.0 = char;
             put iter = iter : 1;
             put iter.0 = '\0'; //make buffer valid string
         lab skip_write;
 
+        // escapement sequence can only be active
+        // after it's been previously inactive.
+        put last_state_escape = curr_state_escape;
+        put curr_state_escape = 
+            (char == '\\') & 
+            Bool::Not(curr_state_escape);
+
         put last = kind;
-        put __last_char = char;
     jump loop ~ char != '\0';
 
     Chunk::Void(src);
 
     put stream = Chunk::New(Lex::Streamer);
+    put stream.Lex::Streamer::ARENA  = arena;
     put stream.Lex::Streamer::TOKENS = Dyn::Ptr(tokens);
     put stream.Lex::Streamer::LIMIT  = Dyn::Size(tokens);
     put stream.Lex::Streamer::INDEX  = 0;
 
+    // check if lexer is in invalid state and error
+        auto Lex::Info ~ err_info;
+        put err_info.Lex::Info::LINENO = last_lineno_unlocked;
+        put err_info.Lex::Info::PATH   = path;
+    jump error_in_string ~ state_string;
+    jump error_in_char   ~ state_char;
+
     Chunk::Void(tokens);
     return stream;
+
+lab error_in_string;
+    Error::LexError(err_info, "Unclosed string literal");
+lab error_in_char;
+    Error::LexError(err_info, "Unclosed character literal");
 }
 
 
 
 fn Lex::VoidStream(stream)
 {
-    put toks  = stream.Lex::Streamer::TOKENS;
-    put limit = stream.Lex::Streamer::LIMIT;
-
-    put i = 0;
-    lab loop;
-        Lex::VoidToken(toks.i);
-        put i = i + 1;
-    jump loop ~ i < limit;
-
-    Chunk::Void(toks);
+    Arena::Void(stream.Lex::Streamer::ARENA);
+    Chunk::Void(stream.Lex::Streamer::TOKENS);
     Chunk::Void(stream);
 }
 
@@ -297,12 +321,6 @@ fn Lex::VoidInfo(info)
     Chunk::Void(info);
 }
 
-fn Lex::VoidToken(token)
-{
-    Lex::VoidInfo(token.Lex::Token::INFO);
-    Chunk::Void(token.Lex::Token::CONTENT);
-    Chunk::Void(token);
-}
 
 
 

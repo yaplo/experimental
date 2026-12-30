@@ -5,24 +5,25 @@
 
 use "lib/str.yap"
 use "lib/io.yap"
+use "lib/dyn.yap"
 
-fn fprint(fd, pattern, args)
+fn weak fprint(fd, pattern, args)
 {
     static 16384 ~ buffer;
     Str::Format(buffer, pattern, args);
     IO::Write(
-    	fd,
-    	buffer,
-    	Str::Len(buffer),
+        fd,
+        buffer,
+        Str::Len(buffer),
     );
 }
-fn print(pattern, args)
+fn weak print(pattern, args)
 {
-	fprint(IO::STD::OUT, pattern, args);
+    fprint(IO::STD::OUT, pattern, args);
 }
-fn eprint(pattern, args)
+fn weak eprint(pattern, args)
 {
-	fprint(IO::STD::ERR, pattern, args);
+    fprint(IO::STD::ERR, pattern, args);
 }
 
 
@@ -47,13 +48,16 @@ fn dump_heap(path)
 
     print("[DEBUG] brk_start: %d\n", [brk_start]);
     print("[DEBUG] brk_end  : %d\n", [brk_end]);
-    print("[DEUBG] heap_size: %d\n", [heap_size]);
+    print("[DEBUG] heap_size: %d\n", [heap_size]);
 
     
     put fd = FS::Sys::Open(path, 
         FS::Mode::WRONLY |
         FS::Mode::CREATE |
-        FS::Mode::TRUNC
+        FS::Mode::TRUNC,
+        (FS::Permissions::READ_WRITE << 0) |
+        (FS::Permissions::READ_WRITE << 3) |
+        (FS::Permissions::READ_WRITE << 6)
     );
     Sys::TryCall(
         "dump_heap",
@@ -64,7 +68,7 @@ fn dump_heap(path)
     );
     FS::Sys::Close(fd);
 
-    print("[DEUBG] heap dump success\n");
+    print("[DEBUG] heap dump success\n");
 
 lab done;
 }
@@ -129,3 +133,29 @@ fn dump_buffer(path, buffer, length)
     FS::Sys::Close(fd);
 }
 
+fn print_dyn(d)
+{
+    put size = Dyn::Size(d);
+    put ptr  = Dyn::Ptr(d);
+
+    print("Dyn[%d]@%d ", [size, ptr]);
+    print_arr(ptr, size);
+
+    print("\n");
+}
+
+fn print_arr(ptr, size)
+{
+    put loop_i    = 0;
+    put loop_size = size;
+    lab loop;
+        jump loop_end ~ loop_i == loop_size;
+
+        put element = ptr.loop_i;
+        print("%d ", [element]);
+
+        put loop_i = loop_i + 1;
+
+        jump loop;
+    lab loop_end;
+}

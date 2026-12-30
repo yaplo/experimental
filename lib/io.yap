@@ -12,8 +12,7 @@ seq IO::STD
 
 fn IO::Write(fd, qstr, len)
 {
-    // syscall are slow anyways.
-    put bstr = Chunk::New(len);
+	put bstr = Chunk::New(len);
     Mem::ToBytes(bstr, qstr, len);
     syscall(SYSCALL::WRITE, fd, bstr, len);
     Chunk::Void(bstr);
@@ -31,6 +30,16 @@ fn IO::Error(str)
     IO::Write(IO::STD::ERR, str, len);
 }
 
+fn IO::ExitStatus(msg, code)
+{
+    IO::Error(msg);
+    syscall(SYSCALL::EXIT, code);
+}
+
+fn IO::Exit(msg)
+{
+    IO::ExitStatus(msg, 1);
+}
 
 
 

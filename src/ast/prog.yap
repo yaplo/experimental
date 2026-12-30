@@ -24,9 +24,9 @@ fn Ast::Prog::Parse(stream, ctx)
         jump done ~ Lex::Done(stream);
         put content = Lex::Peek(stream);
 
-        jump fn  ~ Str::Diff(content, "fn")  == 0;
-        jump seq ~ Str::Diff(content, "seq") == 0;
-        jump use ~ Str::Diff(content, "use") == 0;
+        jump fn  ~ Str::Cmp(content, Config::FN ());
+        jump seq ~ Str::Cmp(content, Config::SEQ());
+        jump use ~ Str::Cmp(content, Config::USE());
 
         put token = Lex::PeekTok(stream);
         Error::LexError(
@@ -45,18 +45,14 @@ fn Ast::Prog::Parse(stream, ctx)
         jump loop;
 
     lab use;
-        Lex::Expect(stream, "use");
-        put path_token = Lex::PopCheck(stream, Lex::Kind::DOUBLE_QUOTE);
-        
-        put path_pool = ctx.Ctx::Global::PATHS;
-        jump loop ~ HT::Has(path_pool, path_token);
+        Lex::Expect(stream, Config::USE());
+        put path = Lex::PopCheck(stream, Lex::Kind::DOUBLE_QUOTE);
 
-        put path = Str::Copy(path_token);
-        print("using: %s\n", [path]);
-
-        HT::Set(path_pool, path, path);
+        jump loop ~ HT::Has(ctx.Ctx::Global::PATHS, path);
         put subprog = Ast::Prog::File(path, ctx);
         Dyn::Merge(fns, subprog.Ast::Prog::FNS);
+
+        print("using: %s\n", [path]);
 
         // functions are taken by self.
         Dyn::Void(subprog.Ast::Prog::FNS);
@@ -101,8 +97,14 @@ lab good;
     jump not_readable ~ (mode & (1 << 8)) == 0;
 }
 
-fn Ast::Prog::File(path, ctx)
+fn Ast::Prog::File(path_immu, ctx)
+	// source path is assumed to be immutable,
+	// and is the responsability of the caller.
 {
+	put path = Str::Copy(path_immu);
+
+    // register and check file path
+    HT::Set(ctx.Ctx::Global::PATHS, path, path);
     Ast::Prog::CheckFile(path);
 
     put stream = Lex::Tokenize(path);
@@ -115,7 +117,7 @@ fn Ast::Prog::File(path, ctx)
 
 fn Ast::Prog::ParseSeq(stream, ctx)
 {
-    Lex::Expect(stream, "seq");
+    Lex::Expect(stream, Config::SEQ());
     put name = Lex::PopCheck(stream, Lex::Kind::IDEN);
     Lex::Expect(stream, "{");
 
@@ -129,7 +131,10 @@ fn Ast::Prog::ParseSeq(stream, ctx)
 
         jump skip_assign ~ Lex::TestNeg(stream, "=", Lex::Kind::SYMBOL);
             Lex::Expect(stream, "=");
-            put i = Str::ToInt(Lex::Pop(stream));
+            put expr = Ast::Expr::Parse(stream);
+            Ast::Expr::Resolve     (expr, ctx);
+            put i = Ast::Expr::Eval(expr, ctx);
+            Ast::Expr::Void(expr);
         lab skip_assign;
 
         Str::Format(iden, "%s::%s", [name, field]);

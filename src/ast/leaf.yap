@@ -2,26 +2,13 @@
 
 use "lib/ht.yap"
 use "src/ctx.yap"
-
+use "src/ast/fncall.yap"
 
 seq Ast::Leaf
 {
     VALUE, // Void
     KIND,  // Ast::Leaf::Kind
-
-    // length of source identifier for integer.
-    // needed to reconstruct leading zeros
-    // for floating point literals.
-    // only set for Ast::Leaf::Kind::NUMBER!
-    INT_LEN, 
-
     INFO,  // Lex::Info
-}
-
-seq Ast::Leaf::Call
-{
-    NAME,   // Str
-    PARAMS, // Dyn<Ast::Expr>
 }
 
 seq Ast::Leaf::Kind
@@ -35,35 +22,11 @@ seq Ast::Leaf::Kind
     ARRAY,
     CHAR,
     SUBEXPR,
-    FN_PTR,
-    FN_PTR_CALL,
     MINUS,
-
-    // external call.
-    // if one of these is present,
-    // the executable will be switched
-    // to PT_REL and a relation tabl
-    // is generated.
-	EXT_CALL, 
+    LOAD_FN_PTR,
+    CALL_FN_PTR,
 }
 
-fn Ast::Leaf::ParseCallParams(stream)
-{
-    Lex::Expect(stream, "(");
-    put params = Dyn::Create();
-    
-    lab call_loop;
-        jump call_done ~ Lex::Test(stream, ")", Lex::Kind::PAREN);
-        Dyn::Push(params, Ast::Expr::Parse(stream));
-        
-        jump call_loop ~ Lex::TestNeg(stream, ",", Lex::Kind::SYMBOL);
-	        Lex::Expect(stream, ",");
-        jump call_loop;
-    lab call_done;
-
-    Lex::Expect(stream, ")");
-    return params;
-}
 
 fn Ast::Leaf::Local::MakeLeaf(value, kind, info)
 {
@@ -74,26 +37,7 @@ fn Ast::Leaf::Local::MakeLeaf(value, kind, info)
     return node;
 }
 
-fn Ast::Leaf::ParseFloat(stream)
-{
-	put sign = 0;
-	jump no_minus ~ Lex::TestNeg(stream, "-", Lex::Kind::SYMBOL);
-		Lex::Pop(stream);
-		put sign = 1;
-	lab no_minus;
 
-	put real = Str::ToInt(Lex::Pop(stream));
-	Lex::Expect(stream, ".");
-	put frac_string = Lex::Pop(stream);
-
-	put value = Utils::FloatEncode(
-		real, 
-		Str::ToInt(frac_string), 
-		Str::Len(frac_string)
-	);
-
-	return value | (sign << 63);
-}
 
 fn Ast::Leaf::Parse(stream)
 {
@@ -111,61 +55,39 @@ fn Ast::Leaf::Parse(stream)
 
     jump char_lit  ~ tok_kind == Lex::Kind::SINGLE_QUOTE;
     jump string    ~ tok_kind == Lex::Kind::DOUBLE_QUOTE;
-    jump minus     ~ Str::Diff(content, "-") == 0;
-    jump sub_expr  ~ Str::Diff(content, "(") == 0;
-    jump array     ~ Str::Diff(content, "[") == 0;
-    jump fn_ptr    ~ Str::Diff(content, "@") == 0;
-    jump ext_call  ~ Str::Diff(content, "?") == 0;
-    jump call      ~ Str::Diff(next, "(") == 0;
-    jump number    ~ Str::IsNumber(content);
-
-    jump float ~ Str::Cmp(content, "F") & (Str::IsNumber(next) | ((next.0) == '-')); // Cdev's  syntax
-    jump float ~ Str::Cmp(content, "#") & (Str::IsNumber(next) | ((next.0) == '-')); // S1mon's syntax
-
+    jump minus     ~ (content.0) == '-';
+    jump sub_expr  ~ (content.0) == '(';
+    jump array     ~ (content.0) == '[';
+    jump fn_ptr    ~ (content.0) == '@';
+    jump call      ~ (   next.0) == '(';
+    jump dec_lit   ~ Str::IsNumber(content);
+    jump hex_lit   ~ ((content.0) == '0') & ((content.1) == 'x');
+    jump bin_lit   ~ ((content.0) == '0') & ((content.1) == 'b');
+    jump float_lit ~ ((content.0) == '#');
     jump meta;
 
+lab fn_ptr;
+	put subinfo = Lex::Info(stream);
+	put name = Lex::Pop(stream);
+	jump call_fn_ptr ~ Lex::Test(stream, "(", Lex::Kind::PAREN);
+	jump load_fn_ptr;
 
-lab ext_call;
-    put subnode = Chunk::New(Ast::Leaf::Call);
-    put subnode.Ast::Leaf::Call::NAME = Str::Copy(Lex::Pop(stream));
-    put subnode.Ast::Leaf::Call::PARAMS = Ast::Leaf::ParseCallParams(stream);
+	lab call_fn_ptr;
+		put subnode = Ast::FnCall::Parse(stream, name);
 
-    return Ast::Leaf::Local::MakeLeaf(
-        subnode, Ast::Leaf::Kind::EXT_CALL, info
-    );
-	
+		return Ast::Leaf::Local::MakeLeaf(
+			subnode, Ast::Leaf::Kind::CALL_FN_PTR, info
+		);
 
+	lab load_fn_ptr;
+		return Ast::Leaf::Local::MakeLeaf(
+			Str::Copy(name), Ast::Leaf::Kind::LOAD_FN_PTR, info
+		);
 
 lab minus;
-	return Ast::Leaf::Local::MakeLeaf(
-		Ast::Leaf::Parse(stream), Ast::Leaf::Kind::MINUS, info,
-	);
-
-	
-lab float;
-	return Ast::Leaf::Local::MakeLeaf(
-		Ast::Leaf::ParseFloat(stream),
-		Ast::Leaf::Kind::NUMBER, 
-		info,
-	);
-
-lab fn_ptr;
-	put name = Lex::Pop(stream);
-
-	// might be a fn ptr call
-	jump fn_ptr_call ~ Lex::Test(stream, "(", Lex::Kind::PAREN);
-
+    put leaf = Ast::Leaf::Parse(stream);
     return Ast::Leaf::Local::MakeLeaf(
-        Str::Copy(name), Ast::Leaf::Kind::FN_PTR, info
-    );
-
-lab fn_ptr_call;
-    put subnode = Chunk::New(Ast::Leaf::Call);
-    put subnode.Ast::Leaf::Call::NAME = Str::Copy(name);
-    put subnode.Ast::Leaf::Call::PARAMS = Ast::Leaf::ParseCallParams(stream);
-
-    return Ast::Leaf::Local::MakeLeaf(
-        subnode, Ast::Leaf::Kind::FN_PTR_CALL, info
+        leaf, Ast::Leaf::Kind::MINUS, info
     );
 
 lab sub_expr;
@@ -212,19 +134,38 @@ lab string;
 
 
 lab call;
-    put subnode = Chunk::New(Ast::Leaf::Call);
-    put subnode.Ast::Leaf::Call::NAME = Str::Copy(content);
-    put subnode.Ast::Leaf::Call::PARAMS = Ast::Leaf::ParseCallParams(stream);
-
     return Ast::Leaf::Local::MakeLeaf(
-        subnode, Ast::Leaf::Kind::CALL, info
+        Ast::FnCall::Parse(stream, content),
+        Ast::Leaf::Kind::CALL, info
     );
 
-lab number;
+lab float_lit;
+    put sign = (content.1) == '-';
+
+    put real = Str::ToInt(Lex::Pop(stream));
+    Lex::Expect(stream, ".");
+    put frac_str = Lex::Pop  (stream);
+
+    put frac_len = Str::Len  (frac_str);
+    put frac     = Str::ToInt(frac_str);
+    put number   = Utils::FloatEncode(real, frac, frac_len, sign);
+
+    jump make_number_node;
+
+lab hex_lit;
+    put number = Str::ToIntBase(content : 2, 16);
+    jump make_number_node;
+lab bin_lit;
+    put number = Str::ToIntBase(content : 2,  2);
+    jump make_number_node;
+lab dec_lit;
+    put number = Str::ToInt(content);
+    jump make_number_node;
+
+lab make_number_node;
     put node = Ast::Leaf::Local::MakeLeaf(
-        Str::ToInt(content), Ast::Leaf::Kind::NUMBER, info
+        number, Ast::Leaf::Kind::NUMBER, info
     );
-    put node.Ast::Leaf::INT_LEN = Str::Len(content);
     return node;
 
 lab meta;
@@ -234,9 +175,9 @@ lab meta;
 
 
 lab error_unexpected;
-	Error::LexError(info, "
-	Encountered unexpected token `%s` during leaf-expression parsing.
-	This might be caused by a missing parenthesis.", [Lex::Pop(stream)]);
+    Error::LexError(info, "
+    Encountered unexpected token `%s` during leaf-expression parsing.
+    This might be caused by a missing parenthesis.", [Lex::Pop(stream)]);
 }
 
 
@@ -265,8 +206,7 @@ fn Ast::Leaf::Resolve(node, ctx)
     jump subexpr ~ kind == Ast::Leaf::Kind::SUBEXPR;
     jump minus   ~ kind == Ast::Leaf::Kind::MINUS;
     jump call    ~ kind == Ast::Leaf::Kind::CALL;
-    jump call    ~ kind == Ast::Leaf::Kind::FN_PTR_CALL;
-    jump call    ~ kind == Ast::Leaf::Kind::EXT_CALL;
+    jump call    ~ kind == Ast::Leaf::Kind::CALL_FN_PTR;
     jump array   ~ kind == Ast::Leaf::Kind::ARRAY;
 
     jump done    ~ kind != Ast::Leaf::Kind::META;
@@ -282,15 +222,16 @@ fn Ast::Leaf::Resolve(node, ctx)
         put node.Ast::Leaf::KIND = Ast::Leaf::Kind::VAR;
         jump done;
 
-    lab subexpr;
-        Ast::Expr::Resolve(value, ctx);
-        jump done;
     lab minus;
         Ast::Leaf::Resolve(value, ctx);
         jump done;
 
+    lab subexpr;
+        Ast::Expr::Resolve(value, ctx);
+        jump done;
+
     lab call;
-        put container = value.Ast::Leaf::Call::PARAMS;
+        put container = value.Ast::FnCall::PARAMS;
         Ast::Leaf::ResolveContainer(container, ctx);
         jump done;
 
@@ -302,138 +243,69 @@ fn Ast::Leaf::Resolve(node, ctx)
 }
 
 
-fn Ast::Leaf::LoadCallParams(node, ctx)
-{
-    put call_node = node.Ast::Leaf::VALUE;
-    put info      = node.Ast::Leaf::INFO;
-
-    put name   = call_node.Ast::Leaf::Call::NAME;
-    put params = call_node.Ast::Leaf::Call::PARAMS;
-    put param_count = Dyn::Size(params);
-
-    jump num_param_fine ~ param_count < 8;
-        Error::LexError(
-            info,
-            "Call to function `%s` with %d parameter, only up to 7 paramters are allowed",
-            name,
-            param_count,
-        );
-    lab num_param_fine;
-
-    // push call results
-    put i = 0;
-    lab push_loop;
-        jump push_done ~ i == param_count;
-        put param = Dyn::Ptr(params).i;
-        put i = i + 1;
-
-        Ast::Expr::Load(param, ctx);
-        IR::Emit(ctx, IR::Op::PUSH);
-        jump push_loop;
-    lab push_done;
-
-    // pop into passing regs
-    lab pop_loop;
-        jump pop_done ~ i == 0;
-        put i = i - 1;
-        IR::Emit(ctx, IR::Op::STORE_PARAM, i);
-        jump pop_loop;
-    lab pop_done;
-}
-
-
 fn Ast::Leaf::Load(node, ctx)
 {
     put kind  = node.Ast::Leaf::KIND;
     put value = node.Ast::Leaf::VALUE;
     put info  = node.Ast::Leaf::INFO;
 
-    jump load_subexpr   ~ kind == Ast::Leaf::Kind::SUBEXPR;
-    jump load_number    ~ kind == Ast::Leaf::Kind::NUMBER;
-    jump load_var       ~ kind == Ast::Leaf::Kind::VAR;
-    jump load_call      ~ kind == Ast::Leaf::Kind::CALL;
-    jump load_const     ~ kind == Ast::Leaf::Kind::CONST;
-    jump load_string    ~ kind == Ast::Leaf::Kind::STRING;
-    jump load_array     ~ kind == Ast::Leaf::Kind::ARRAY;
-    jump load_char      ~ kind == Ast::Leaf::Kind::CHAR;
-    jump load_minus     ~ kind == Ast::Leaf::Kind::MINUS;
-
-    jump load_fn_ptr      ~ kind == Ast::Leaf::Kind::FN_PTR;
-    jump load_fn_ptr_call ~ kind == Ast::Leaf::Kind::FN_PTR_CALL;
-    jump load_ext_call    ~ kind == Ast::Leaf::Kind::EXT_CALL;
-
-    Error::LexError(info, "Internal error: Unimplemented node kind %d while Ast::Leaf::Load", [kind]);
+    jump subexpr     ~ kind == Ast::Leaf::Kind::SUBEXPR;
+    jump minus       ~ kind == Ast::Leaf::Kind::MINUS;
+    jump number      ~ kind == Ast::Leaf::Kind::NUMBER;
+    jump var         ~ kind == Ast::Leaf::Kind::VAR;
+    jump call        ~ kind == Ast::Leaf::Kind::CALL;
+    jump const       ~ kind == Ast::Leaf::Kind::CONST;
+    jump string      ~ kind == Ast::Leaf::Kind::STRING;
+    jump array       ~ kind == Ast::Leaf::Kind::ARRAY;
+    jump char        ~ kind == Ast::Leaf::Kind::CHAR;
+    jump load_fn_ptr ~ kind == Ast::Leaf::Kind::LOAD_FN_PTR;
+    jump call_fn_ptr ~ kind == Ast::Leaf::Kind::CALL_FN_PTR;
+    Error::LexError(info, "Internal error: meta node while Ast::Leaf::Load");
     jump done;
-
-lab load_ext_call;
-    put name = value.Ast::Leaf::Call::NAME;
-    Ast::Leaf::LoadCallParams(node, ctx);
-
-    // enable object mode
-    put ctx.Ctx::Global::IS_OBJECT = Bool::TRUE;
-
-    IR::Emit(ctx, IR::Op::CALL_EXT, name);
-    jump done;
-
-lab load_minus;
-    Ast::Leaf::Load(value, ctx);
-	IR::Emit(ctx, IR::Op::NEGATE);
-	jump done;
 
 lab load_fn_ptr;
 	Dyn::Push(
 		ctx.Ctx::Global::CALL_TABLE,
-		IR::Emit(ctx, IR::Op::LOAD_FN_PTR, value)
+		IR::Emit(ctx, IR::Op::LOAD_FN_PTR, value),
 	);
 	jump done;
-lab load_fn_ptr_call;
-    put var_name = value.Ast::Leaf::Call::NAME;
-    Ast::Leaf::LoadCallParams(node, ctx);
-    
-    jump var_not_exist ~ Bool::Not(Ctx::VarExists(ctx, var_name));
-    put addr = Ctx::VarLookup(ctx, var_name);
-    IR::Emit(ctx, IR::Op::CALL_FN_PTR, addr);
+
+lab call_fn_ptr;
+	Ast::FnCall::LoadFnPtrCall(value, ctx);
+	jump done;
+
+lab minus;
+    Ast::Leaf::Load(value, ctx);
+    IR::Emit(ctx, IR::Op::NEG, value);
     jump done;
 
-lab load_char;   
-lab load_number;
+lab char;   
+lab number;
     IR::Emit(ctx, IR::Op::LOAD_INT, value);
     jump done;
-lab load_const;
+lab const;
     put const = HT::Get(ctx.Ctx::Global::CONSTS, value);
     IR::Emit(ctx, IR::Op::LOAD_INT, const);
     jump done;
-lab load_var;
+lab var;
     jump var_not_exist ~ Bool::Not(Ctx::VarExists(ctx, value));
     put addr = Ctx::VarLookup(ctx, value);
     IR::Emit(ctx, IR::Op::LOAD_LOCAL, addr);
     jump done;
 
-lab load_subexpr;
+lab subexpr;
     Ast::Expr::Load(value, ctx);
     jump done;
 
-lab load_call;
-    put name   = value.Ast::Leaf::Call::NAME;
-    Ast::Leaf::LoadCallParams(node, ctx);
-    
-    jump syscall ~ Str::Diff(name, "syscall") == 0;
-        //actual call
-        Dyn::Push(
-            ctx.Ctx::Global::CALL_TABLE,
-            IR::Emit(ctx, IR::Op::CALL, name),
-        );
-        jump done;
+lab call;
+    Ast::FnCall::Load(value, ctx);
+    jump done;
 
-    lab syscall;
-        IR::Emit(ctx, IR::Op::SYSCALL);
-        jump done;
-
-lab load_string;
+lab string;
     IR::Emit(ctx, IR::Op::LOAD_STRING, value);
     jump done;
 
-lab load_array;
+lab array;
     put value_count = Dyn::Size(value);
     IR::Emit(ctx, IR::Op::LOAD_STATIC, value_count);
     IR::Emit(ctx, IR::Op::PUSH);
@@ -551,20 +423,7 @@ lab void_subexpr;
     jump done;
 
 lab void_call;
-    put params = value.Ast::Leaf::Call::PARAMS;
-    put i = 0;
-    lab void_call_loop;
-        jump void_call_done ~ i == Dyn::Size(params);
-        put param = Dyn::Ptr(params).i;
-        put i = i + 1;
-
-        Ast::Expr::Void(param);
-        jump void_call_loop;
-    lab void_call_done;
-
-    Dyn::Void(value.Ast::Leaf::Call::PARAMS);
-    Chunk::Void(value.Ast::Leaf::Call::NAME);
-    Chunk::Void(value);
+    Ast::FnCall::Void(value);
     jump done;
 
 lab void_array;

@@ -3,6 +3,7 @@
 use "lib/mem.yap"
 use "lib/chunk.yap"
 use "lib/float.yap"
+use "lib/arena.yap"
 
 fn Str::Len(str)
 {
@@ -42,40 +43,93 @@ fn Str::Copy(str)
     Mem::Cpy(new, str, len);
     return new;
 }
+fn Str::ArCopy(ar, str)
+{
+    put len = Str::Len(str)+1;
+    put new = Arena::New(ar, len);
+    Mem::Cpy(new, str, len);
+    return new;
+}
+
 
 
 fn Str::FromIntBase(numb, base)
 {
     static 256 ~ buffer;
+    put buffer.255 = '\0';
+
     put i = 255;
 
-    // put terminator
-    put buffer.i = 0;
+    put number_chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
     lab loop;
-        put i = i - 1;
-        put buffer.i = (numb % base) + ("0".0);
-        put numb = numb / base;
+        put i        = i - 1;
+        put buffer.i = number_chars.(numb % base);
+        put numb     = numb / base;
     jump loop ~ numb;
 
     return buffer : i;
 }
 
-fn Str::ToInt(str)
+fn Str::FromSignedBase(numb, base)
 {
+    jump positive ~ Mem::GetBitBE(numb, 0) ^ 1;
+
+    put numb   = 0 - numb;
+    put buffer = Str::FromIntBase(numb, base) - 8;
+    put buffer.0 = '-';
+    return buffer;
+
+    lab positive;
+    return Str::FromIntBase(numb, base);
+}
+
+fn Str::ToIntBase(str, base)
+{
+    // supports digits: 0-9, A-Z, a-z
     put numb = 0;
-    put i = 0;
 
     lab loop;
-        put char = str.i;
+        put char = str . 0;
+        put str  = str : 1;
         jump done ~ char == '\0';
-        put i = i + 1;
 
-        put numb = (numb * 10) + (char - '0');
+        jump numeral ~ (char - '0') < (('9' - '0') + 1);
+        jump upper   ~ (char - 'A') < (('Z' - 'A') + 1);
+        jump lower   ~ (char - 'a') < (('z' - 'a') + 1);
+
         jump loop;
+
+    lab numeral; put digit = (char - '0')     ; jump final;
+    lab upper  ; put digit = (char - 'A') + 10; jump final;
+    lab lower  ; put digit = (char - 'a') + 10; jump final;
+
+    lab final;
+        put numb = (numb * base) + digit;
+        jump loop;
+
     lab done;
 
     return numb;
+}
+
+fn Str::ToInt  (str) { return Str::ToIntBase  (str, 10); }
+fn Str::FromInt(int) { return Str::FromIntBase(int, 10); }
+
+fn Str::ToSigned(str)
+{
+    put numb = 0;
+
+    put sign = 1;
+
+    put char = str.0;
+
+    jump positive ~ char != '-';
+        put sign = 0 - 1;
+        put str = str : 1;
+
+    lab positive;
+    return Str::ToInt(str) * sign;
 }
 
 fn Str::ToBytes(bstr, qstr)
@@ -126,14 +180,14 @@ fn Str::IsDigit(char)
 }
 fn Str::IsAlpha(char)
 {
-	return 
-		(
-			(('a' - 1) < char) & 
-		    (('z' + 1) > char) 
-	    ) | (
-			(('A' - 1) < char) & 
-			(('Z' + 1) > char)
-	    );
+    return 
+        (
+            (('a' - 1) < char) & 
+            (('z' + 1) > char) 
+        ) | (
+            (('A' - 1) < char) & 
+            (('Z' + 1) > char)
+        );
 }
 
 fn Str::IsNumber(str)
@@ -154,7 +208,7 @@ fn Str::IsNumber(str)
 
 
 
-fn Str::Format(buffer, pattern, args)
+fn weak Str::Format(buffer, pattern, args)
 {
     lab loop;
         put char = pattern.0; put pattern = pattern : 1;
@@ -171,6 +225,7 @@ fn Str::Format(buffer, pattern, args)
 
         jump perc   ~ char == '%';
         jump digits ~ char == 'd';
+        jump signed ~ char == 'D';
         jump char   ~ char == 'c';
         jump binary ~ char == 'b';
         jump string ~ char == 's';
@@ -178,12 +233,17 @@ fn Str::Format(buffer, pattern, args)
         jump loop;
 
     lab perc;
-    	put buffer.0 = char;
-    	put buffer = buffer : 1;
-    	jump loop;
+        put buffer.0 = char;
+        put buffer = buffer : 1;
+        jump loop;
 
     lab digits;
         put subbuffer = Str::FromIntBase(args.0, 10);
+        put args = args : 1;
+        jump handle_subbuffer;
+
+    lab signed;
+        put subbuffer = Str::FromSignedBase(args.0, 10);
         put args = args : 1;
         jump handle_subbuffer;
 
@@ -198,10 +258,10 @@ fn Str::Format(buffer, pattern, args)
         jump handle_subbuffer;
 
     lab float;
-    	// TODO: implemented dynamic digits
-    	put subbuffer = Float::ToStr(args.0, 6);
-    	put args = args : 1;
-    	jump handle_subbuffer;
+        // TODO: implemented dynamic digits
+        put subbuffer = Float::ToStr(args.0, 6);
+        put args = args : 1;
+        jump handle_subbuffer;
 
     lab handle_subbuffer;
         put len = Str::Len(subbuffer);
@@ -211,10 +271,10 @@ fn Str::Format(buffer, pattern, args)
         jump loop;
 
     lab char;
-    	put buffer.0 = args.0;
-    	put args   = args   : 1;
-    	put buffer = buffer : 1;
-    	jump loop;
+        put buffer.0 = args.0;
+        put args   = args   : 1;
+        put buffer = buffer : 1;
+        jump loop;
 
     lab done;
         put buffer.0 = 0;

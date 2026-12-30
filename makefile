@@ -1,24 +1,39 @@
-.PHONY: stage0 stage1 bindings
+.PHONY: bindings verify
 
-run: main
-	./main
+all: bindings yascl verify
+	
+yascl: src/** lib/**
+	./boot/yascl src/main.yap yascl.out
+	./yascl.out  src/main.yap yascl
+	-rm yascl.out
 
-main: main.o
-	gcc -no-pie -o main main.o -lraylib -lm -lX11
+verify: yascl
+	@# stage 0 exists already.
+	@# a.out is stage 1 and b.out is stage 2.
 
-main.o: stage1
-	./yascl prg/test.yap main.o
+	./yascl src/main.yap a.out > /dev/null
+	./a.out src/main.yap b.out > /dev/null
 
+	@diff a.out b.out \
+		|| (echo "\n  invalid! (BAD BAD BAD)\n"; false) \
+		&& (echo "\n  valid!\n"; true)
 
-stage1: stage0 src/** lib/*
-	./compiler src/main.yap yascl
-	rm compiler
+	-rm a.out
+	-rm b.out
 
-stage0: bindings src/** lib/*
-	./bootstrap.py src/main.yap
-	fasm build.asm compiler
-	chmod +x compiler
-	rm build.asm
+time:
+	bash -c 'time ./yascl src/main.yap /tmp/a.out'
 
 bindings:
 	./tools/binding/gen.py
+
+expand:
+	@# tabs have recently made their way
+	@# into the yascl codebase. the vis editor
+	@# being the culprit.
+	for f in $$(find -name "*.yap"); do \
+		expand "$$f" -i -t 4 > "$$f.tmp"; \
+		mv "$$f.tmp" "$$f"; \
+	done
+
+
