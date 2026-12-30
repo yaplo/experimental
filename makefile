@@ -1,5 +1,15 @@
 .PHONY: stage0 stage1 bindings
 
+run: main
+	./main
+
+main: main.o
+	gcc -no-pie -o main main.o -lraylib -lm -lX11
+
+main.o: stage1
+	./yascl prg/test.yap main.o
+
+
 stage1: stage0 src/** lib/*
 	./compiler src/main.yap yascl
 	rm compiler
