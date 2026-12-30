@@ -1,6 +1,7 @@
 .PHONY: bindings verify
 
 all: bindings yascl verify
+	./yascl prg/test.yap
 	
 yascl: src/** lib/**
 	./boot/yascl src/main.yap yascl.out
