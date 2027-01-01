@@ -14,3 +14,4 @@ List of currently implemented features. `u` for "implemented in upstream", `d` f
 - `u` Unary minus on leaf expressions.
 - `d` Relocatable backend (fancy! but also essential for external linking)
 - `d` External functions using the `?` prefix. Call an external function will switch the compiler into object file mode. It will emit an ET_REL elf file and strip the program header.
+- `i` Conditional execution using the `cond <expr> { <block> }` syntax.
